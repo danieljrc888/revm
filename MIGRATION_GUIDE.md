@@ -1,4 +1,69 @@
 
+# state-gas branch (In Progress)
+
+## EIP-8037 State Gas Reservoir Model ([#????](https://github.com/bluealloy/revm/pull/????))
+
+The `Gas` struct now implements a two-tier gas accounting model to support state gas (EIP-8037):
+
+* **`Gas::new_with_regular_gas_budget(limit, regular_budget)`**: Creates a child frame with gas split into regular and state portions.
+  * `regular_budget`: Constrained by `TX_MAX_GAS_LIMIT` (e.g., 30M for execution gas).
+  * Excess gas flows into the `reservoir` (state gas pool).
+  * Prevents state gas operations from exceeding transaction limits while allowing deeper execution.
+
+* **Gas cost tracking**:
+  * `record_cost()`: Charges regular gas (checked against `gas_left` only).
+  * `record_state_cost()`: Charges state gas (drawn from `reservoir` first, spills to `gas_left`).
+  * `gas_left()`: Returns `remaining - reservoir` (EIP-8037 GAS opcode value).
+
+* **Child frame gas initialization** (see `FrameInit`):
+  * `Gas` object constructed with explicit regular gas budget per EIP-8037 constraints.
+  * Parent frame refills child's reservoir on return via: `reservoir += state_gas_in_regular`.
+
+* **Breaking changes**:
+  * `Gas::new()` behavior unchanged (single-tier accounting).
+  * Callers creating child frames must now use `Gas::new_with_regular_gas_budget()`.
+
+## EIP-7702 Refund Splitting ([#????](https://github.com/bluealloy/revm/pull/????))
+
+The `GasParams::split_eip7702_refund()` function recovers state vs regular portions from refunds:
+
+* **Usage**: Called in post-execution to split total refund into state and regular components.
+  * Returns `(state_refund, regular_refund)` tuple.
+  * State refund bypasses 1/5 refund cap, applied directly to `InitialAndFloorGas`.
+  * Regular refund goes through standard refund cap in `ExecutionResult`.
+
+* **Inverse of `initial_tx_gas` split**: Reconstructs original split from final refund value.
+  * Ensures state gas refunds are not capped (only regular refunds capped at 1/5).
+
+## Gas Deduction Moved into `first_frame_input` ([#3476](https://github.com/bluealloy/revm/pull/3476))
+
+Initial gas deduction for intrinsic costs is now performed in the first frame input phase:
+
+* **`first_frame_input()` handler** now calls `record_cost()` for intrinsic gas upfront.
+  * Simplifies gas tracking in `validate_transaction` flow.
+  * Child frames no longer deduct intrinsic gas (only applies to top-level transactions).
+
+* **Breaking changes**:
+  * Custom handlers overriding `first_frame_input` must account for intrinsic gas deduction.
+  * `execute_pre_transaction_frame` is called after gas deduction (was before).
+
+## PrecompileFailure Type for State Gas Propagation ([#3470](https://github.com/bluealloy/revm/pull/3470))
+
+New `PrecompileFailure` type allows precompile errors to propagate state gas information:
+
+* **`PrecompileFailure` variants**:
+  * `PrecompileFailure::Error(PrecompileError)`: Propagates precompile error.
+  * `PrecompileFailure::StateGasExceeded(u64)`: Indicates state gas limit exceeded, carries remaining gas.
+
+* **Precompile error handling**:
+  * Precompiles return `Result<PrecompileOutput, PrecompileFailure>`.
+  * `.into()` automatically converts `PrecompileError` to `PrecompileFailure::Error`.
+  * `last_frame_result()` handler inspects failure type and applies state gas accounting.
+
+* **Breaking changes**:
+  * Precompile signatures now return `PrecompileFailure` instead of `PrecompileError`.
+  * Custom handlers overriding `last_frame_result` must handle `PrecompileFailure` variants.
+
 # v104 tag (revm v34.1.0)
 
 ## Bytecode flattened from enum to struct ([#3375](https://github.com/bluealloy/revm/pull/3375))
